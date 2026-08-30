@@ -1,0 +1,325 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{DDC95925-4B4A-4FD4-9A57-D1B5B206D8D9}</ProjectGuid>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>NextionFontEditor</RootNamespace>
+    <AssemblyName>NextionFontEditor</AssemblyName>
+    <TargetFrameworkVersion>v4.6.1</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <Deterministic>true</Deterministic>
+    <IsWebBootstrapper>false</IsWebBootstrapper>
+    <PublishUrl>publish\</PublishUrl>
+    <Install>true</Install>
+    <InstallFrom>Disk</InstallFrom>
+    <UpdateEnabled>false</UpdateEnabled>
+    <UpdateMode>Foreground</UpdateMode>
+    <UpdateInterval>7</UpdateInterval>
+    <UpdateIntervalUnits>Days</UpdateIntervalUnits>
+    <UpdatePeriodically>false</UpdatePeriodically>
+    <UpdateRequired>false</UpdateRequired>
+    <MapFileExtensions>true</MapFileExtensions>
+    <SupportUrl>https://github.com/hagronnestad</SupportUrl>
+    <ProductName>Nextion Font Suite</ProductName>
+    <PublisherName>%40hagronnestad</PublisherName>
+    <ApplicationRevision>2</ApplicationRevision>
+    <ApplicationVersion>1.0.0.%2a</ApplicationVersion>
+    <UseApplicationTrust>false</UseApplicationTrust>
+    <CreateDesktopShortcut>true</CreateDesktopShortcut>
+    <PublishWizardCompleted>true</PublishWizardCompleted>
+    <BootstrapperEnabled>true</BootstrapperEnabled>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ManifestCertificateThumbprint>F4EB9EE2E23C47655A3957F14ED56BFC07C3EF00</ManifestCertificateThumbprint>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ManifestKeyFile>NextionFontEditor_TemporaryKey.pfx</ManifestKeyFile>
+  </PropertyGroup>
+  <PropertyGroup>
+    <GenerateManifests>false</GenerateManifests>
+  </PropertyGroup>
+  <PropertyGroup>
+    <SignManifests>true</SignManifests>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ApplicationIcon>icons8-text-box.ico</ApplicationIcon>
+  </PropertyGroup>
+  <PropertyGroup />
+  <PropertyGroup />
+  <PropertyGroup>
+    <TargetZone>LocalIntranet</TargetZone>
+  </PropertyGroup>
+  <PropertyGroup />
+  <ItemGroup>
+    <Reference Include="PresentationCore" />
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.Data.DataSetExtensions" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Deployment" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Controls\CharEditor.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="Controls\FontListBox.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="Extensions\FormExtensions.cs" />
+    <Compile Include="FormCharacterWidth.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormCharacterWidth.Designer.cs">
+      <DependentUpon>FormCharacterWidth.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FormFontEditor.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormFontEditor.Designer.cs">
+      <DependentUpon>FormFontEditor.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FormAddCharacters.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormAddCharacters.Designer.cs">
+      <DependentUpon>FormAddCharacters.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FormFontPreview.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormFontPreview.Designer.cs">
+      <DependentUpon>FormFontPreview.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FormFontGenerator.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormFontGenerator.Designer.cs">
+      <DependentUpon>FormFontGenerator.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FormFontSuite.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormFontSuite.Designer.cs">
+      <DependentUpon>FormFontSuite.cs</DependentUpon>
+    </Compile>
+    <Compile Include="Program.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <EmbeddedResource Include="FormCharacterWidth.resx">
+      <DependentUpon>FormCharacterWidth.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="FormFontEditor.resx">
+      <DependentUpon>FormFontEditor.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="FormAddCharacters.resx">
+      <DependentUpon>FormAddCharacters.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="FormFontPreview.resx">
+      <DependentUpon>FormFontPreview.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="FormFontGenerator.resx">
+      <DependentUpon>FormFontGenerator.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="FormFontSuite.resx">
+      <DependentUpon>FormFontSuite.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Properties\Resources.resx">
+      <Generator>ResXFileCodeGenerator</Generator>
+      <LastGenOutput>Resources.Designer.cs</LastGenOutput>
+      <SubType>Designer</SubType>
+    </EmbeddedResource>
+    <Compile Include="Properties\Resources.Designer.cs">
+      <AutoGen>True</AutoGen>
+      <DependentUpon>Resources.resx</DependentUpon>
+      <DesignTime>True</DesignTime>
+    </Compile>
+    <None Include="NextionFontEditor_TemporaryKey.pfx" />
+    <None Include="Properties\Settings.settings">
+      <Generator>SettingsSingleFileGenerator</Generator>
+      <LastGenOutput>Settings.Designer.cs</LastGenOutput>
+    </None>
+    <Compile Include="Properties\Settings.Designer.cs">
+      <AutoGen>True</AutoGen>
+      <DependentUpon>Settings.settings</DependentUpon>
+      <DesignTimeSharedInput>True</DesignTimeSharedInput>
+    </Compile>
+    <None Include="Test Files\Arial_16_ascii.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_16_ASCII_AA_v5.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_16_ASCII_v5.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_32_ASCII_AA_v5.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_32_ASCII_v5.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_32_iso-8859-1.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_40_ascii.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_40_gb2312.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Arial_40_iso-8859-1.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\ascii.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\big5.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\gb2312.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-1.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-11-duplicate.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-11.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-13.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-15.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-2.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-3.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-4.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-5.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-6.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-7.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-8.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\iso-8859-9.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\koi8-r.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\ks_c_5601-1987.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\windows-1255.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\windows-1256.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\windows-1257.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\windows-1258.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Test Files\Code Page Test\windows-874.zi">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="App.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ZiLib\ZiLib.csproj">
+      <Project>{656212B8-63AB-4C9D-A654-59F54AB10EA5}</Project>
+      <Name>ZiLib</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="icons8-text-box.ico" />
+    <Content Include="Icons\icons8-edit-image-16.png" />
+    <Content Include="Icons\icons8-edit-image-30.png" />
+    <Content Include="Icons\icons8-erase-16.png" />
+    <Content Include="Icons\icons8-grid-16.png" />
+    <Content Include="Icons\icons8-increase-font-16.png" />
+    <Content Include="Icons\icons8-increase-font-30.png" />
+    <Content Include="Icons\icons8-opened-folder-16.png" />
+    <Content Include="Icons\icons8-opened-folder-30.png" />
+    <Content Include="Icons\icons8-pen-16.png" />
+    <Content Include="Icons\icons8-pen-30.png" />
+    <Content Include="Icons\icons8-preview-pane-16.png" />
+    <Content Include="Icons\icons8-save-16.png" />
+    <Content Include="Icons\icons8-search-16.png" />
+    <Content Include="Icons\icons8-search-30.png" />
+    <Content Include="Icons\icons8-sort-down-16.png" />
+    <Content Include="Icons\icons8-sort-left-16.png" />
+    <Content Include="Icons\icons8-sort-right-16.png" />
+    <Content Include="Icons\icons8-sort-up-16.png" />
+    <Content Include="Icons\icons8-text-box-16.png" />
+    <Content Include="Icons\icons8-text-box-30.png" />
+    <Content Include="Icons\icons8-text-box-40.png" />
+    <Content Include="Icons\icons8-text-box-80.png" />
+    <Content Include="Icons\icons8_edit_image_16_23V_icon.ico" />
+    <Content Include="Icons\icons8_increase_font_16_mb5_icon.ico" />
+    <Content Include="Icons\icons8_preview_pane_16_Vww_icon.ico" />
+    <Content Include="Icons\icons8_search_16_lF9_icon.ico" />
+    <Content Include="Icons\icons8-text-box.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <BootstrapperPackage Include=".NETFramework,Version=v4.6.1">
+      <Visible>False</Visible>
+      <ProductName>Microsoft .NET Framework 4.6.1 %28x86 and x64%29</ProductName>
+      <Install>true</Install>
+    </BootstrapperPackage>
+    <BootstrapperPackage Include="Microsoft.Net.Framework.3.5.SP1">
+      <Visible>False</Visible>
+      <ProductName>.NET Framework 3.5 SP1</ProductName>
+      <Install>false</Install>
+    </BootstrapperPackage>
+  </ItemGroup>
+  <ItemGroup />
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>
