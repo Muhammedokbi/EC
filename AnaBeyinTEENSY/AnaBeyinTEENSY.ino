@@ -359,8 +359,8 @@ void loop()
   motor_yaz();
   deger_duzenle();
 
-  // ---- Telemetri (3 sn'de bir) ----
-  if (millis() - LastSendTime >= 3000)
+  // ---- Telemetri (200 ms'de bir; 115200 baud'da ~270 byte'lik paket ~25ms surer) ----
+  if (millis() - LastSendTime >= 200)
   {
     if (Serial5 && Serial5.availableForWrite())
     {
@@ -621,15 +621,17 @@ void akim_oku()
   // pedala ne kadar basilirsa basilsin hic degismiyordu.
   // Simdi gercek gozlemlenen aralik (150-700, pay birakilarak) kullaniliyor
   // ve yon duzeltildi (ham deger arttikca akim da artiyor, gozlemlendigi gibi).
-  // NOT: bu hala gercek Amper degeri DEGIL, sadece 0-3.5 arasi RELATIF bir
+  // NOT: bu hala gercek Amper degeri DEGIL, sadece 0-10 arasi RELATIF bir
   // olcek - gercek Amper kalibrasyonu icin sensorun mV/A hassasiyeti ya da
   // bilinen bir yukte gercek Amper olcumu (pens ampermetre) gerekiyor.
+  // Ust sinir kalkista beklenen ~20A toplama (motor basina ~10A) gore
+  // oranti ile buyutuldu; gercek kalibrasyon verisi gelince degistirilmeli.
   float sg = constrain((float)SagAHam, 150.0f, 700.0f);
   float sl = constrain((float)SolAHam, 150.0f, 700.0f);
 
   // Float map ile gercek ondalikli deger
-  mappedSag = fmapf(sg, 150, 700, 0.0, 3.5);
-  mappedSol = fmapf(sl, 150, 700, 0.0, 3.5);
+  mappedSag = fmapf(sg, 150, 700, 0.0, 10.0);
+  mappedSol = fmapf(sl, 150, 700, 0.0, 10.0);
 
   // ANA AKIM SENSORU (A13) FIZIKSEL OLARAK BAGLI DEGIL: bosta kalan pin
   // gurultu okuyor, motor calisinca da degismiyor. Sensor takilana kadar
