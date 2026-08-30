@@ -10,6 +10,8 @@ Kullanim:
 import os
 import sys
 import glob
+import math
+import time
 import queue
 import threading
 from datetime import datetime
@@ -18,6 +20,16 @@ from tkinter import ttk
 
 import serial
 import serial.tools.list_ports
+
+# Rota fotografi/videosu opsiyonel: bu kutuphaneler yoksa telemetri/log
+# islevleri yine calisir, sadece kapanista rota disa aktarilmaz.
+try:
+    import numpy as np
+    import cv2
+    from PIL import Image, ImageDraw
+    _ROTA_DISA_AKTARIM_VAR = True
+except ImportError:
+    _ROTA_DISA_AKTARIM_VAR = False
 
 BAUD = 115200
 
@@ -29,6 +41,7 @@ BAUD = 115200
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_ISTENILEN_KLASORU = os.path.join(BASE_DIR, "log_istenilen")
 LOG_TAM_KLASORU = os.path.join(BASE_DIR, "log_tam")
+LOG_ROTA_KLASORU = os.path.join(BASE_DIR, "log_rota")
 WH_PAKET_KAPASITE = 0  # TODO: batarya paketinin toplam kapasitesi (Wh) - ogrenince buraya gir
 
 # AnaBeyinTEENSY.ino -> telemetri_yaz() ile AYNI SIRADA olmali
@@ -100,16 +113,126 @@ class SeriOkuyucu(threading.Thread):
                         self.kuyruk.put(("veri", veri))
 
 
+class HaritaPaneli(tk.Canvas):
+    """
+    Araci merkezde tutan, hiz + direksiyon acisindan (bisiklet modeli ile)
+    canli konum/rota kestirimi yapan mini harita. GPS yok; sadece aracHiz
+    (encoder tabanli) ve direksiyon acisindan turetilen bir tahmindir.
+    """
+    OLCEK = 8.0             # piksel / metre
+    DINGIL_MESAFESI = 1.70  # m - firmware'deki arabaUzunlugu ile ayni
+
+    def __init__(self, master, genislik=260, yukseklik=260, **kw):
+        super().__init__(master, width=genislik, height=yukseklik, bg="#111114",
+                          highlightthickness=0, **kw)
+        self.genislik = genislik
+        self.yukseklik = yukseklik
+        self.cx = genislik / 2
+        self.cy = yukseklik / 2
+
+        self.x = 0.0
+        self.y = 0.0
+        self.yon = 0.0  # radyan, 0 = yukari (kuzey), pozitif = saga donus
+        self.toplam_mesafe = 0.0
+        self.iz = [(0.0, 0.0)]
+        self._son_zaman_ms = None
+
+        self._izgara_ciz()
+        self.iz_cizgisi = self.create_line(0, 0, 0, 0, fill="#66d9ef", width=2, smooth=True)
+        self.araba = self.create_polygon(0, 0, 0, 0, 0, 0, 0, 0, fill="#c0392b",
+                                          outline="#ffffff", width=1)
+        self.baslik = self.create_text(6, 6, anchor="nw", text="MESAFE: 0.0 m",
+                                        fill="#aaaaaa", font=("Consolas", 8))
+
+    def _izgara_ciz(self):
+        adim = self.OLCEK * 5  # 5 metrede bir cizgi
+        x = self.cx % adim
+        while x < self.genislik:
+            self.create_line(x, 0, x, self.yukseklik, fill="#1c1c20")
+            x += adim
+        y = self.cy % adim
+        while y < self.yukseklik:
+            self.create_line(0, y, self.genislik, y, fill="#1c1c20")
+            y += adim
+
+    def veri_ekle(self, aracHiz_kmh, direksiyon_0_200, zaman_ms):
+        try:
+            zaman_ms = int(float(zaman_ms))
+        except (TypeError, ValueError):
+            zaman_ms = None
+
+        if self._son_zaman_ms is not None and zaman_ms is not None and zaman_ms > self._son_zaman_ms:
+            dt = (zaman_ms - self._son_zaman_ms) / 1000.0
+        else:
+            dt = 0.15  # ilk paket / paket kaybi: telemetri periyoduna yakin varsayilan
+        self._son_zaman_ms = zaman_ms if zaman_ms is not None else self._son_zaman_ms
+        dt = min(dt, 0.5)  # uzun kopukluk sonrasi tek adimda mesafe patlamasin
+
+        try:
+            hiz_ms = float(aracHiz_kmh) / 3.6
+        except (TypeError, ValueError):
+            hiz_ms = 0.0
+        try:
+            direksiyon = float(direksiyon_0_200)
+        except (TypeError, ValueError):
+            direksiyon = 100.0
+
+        # firmware: direksiyon 0=sag son, 200=sol son, 100=orta (bkz. diferansiyel_hesapla).
+        # Pozitif aci = saga donus olacak sekilde ters cevrilir.
+        saga_aci = max(-40.0, min(40.0, (100.0 - direksiyon) * 0.4))
+
+        if hiz_ms > 0.01:
+            yon_hizi = (hiz_ms / self.DINGIL_MESAFESI) * math.tan(math.radians(saga_aci))
+            self.yon += yon_hizi * dt
+            self.x += hiz_ms * math.sin(self.yon) * dt
+            self.y -= hiz_ms * math.cos(self.yon) * dt
+            self.toplam_mesafe += hiz_ms * dt
+            self.iz.append((self.x, self.y))
+            if len(self.iz) > 2000:
+                self.iz = self.iz[-2000:]
+
+    def kare_guncelle(self):
+        pts = []
+        for (px, py) in self.iz[-500:]:
+            sx = self.cx + (px - self.x) * self.OLCEK
+            sy = self.cy + (py - self.y) * self.OLCEK
+            pts.extend((sx, sy))
+        if len(pts) >= 4:
+            self.coords(self.iz_cizgisi, *pts)
+
+        uzunluk, genislik = 16, 9
+        kose = [(-genislik / 2, uzunluk / 2), (genislik / 2, uzunluk / 2),
+                (genislik * 0.2, -uzunluk / 2), (-genislik * 0.2, -uzunluk / 2)]
+        s, c = math.sin(self.yon), math.cos(self.yon)
+        donmus = []
+        for (kx, ky) in kose:
+            rx = kx * c - ky * s
+            ry = kx * s + ky * c
+            donmus.extend((self.cx + rx, self.cy + ry))
+        self.coords(self.araba, *donmus)
+        self.itemconfig(self.baslik, text=f"MESAFE: {self.toplam_mesafe:.1f} m")
+
+
 class Arayuz(tk.Tk):
+    # rota kaydi (fotograf/video) icin esikler
+    HIZLANMA_ESIGI = 5.0       # km/h/s uzerinde ivme "hizlaniyor" sayilir
+    SICAKLIK_ALARM_ESIGI = 60  # firmware SICAKLIK_FLASOR_ESIK ile ayni
+
     def __init__(self, port: str):
         super().__init__()
         self.title("Arac Kontrol - Telemetri Arayuzu")
-        self.geometry("980x640")
+        self.geometry("980x820")
         self.configure(bg="#1e1e1e")
 
         self.kuyruk = queue.Queue()
         self.deger_etiketleri = {}
         self.paket_sayisi = 0
+
+        # rota kaydi (fotograf/video icin, capsiz - kapanista disa aktarilir)
+        self.rota_kayit = []
+        self._onceki_hiz = 0.0
+        self._onceki_zaman_ms = None
+        self._rota_baslangic = time.time()
 
         self.log_istenilen, self.log_tam = self._log_dosyasi_ac()
 
@@ -237,6 +360,15 @@ class Arayuz(tk.Tk):
             ("Izolasyon Limit", "izLimit"),
         ], 1, 3)
 
+        # ---- ROTA (yeni): araci merkezde tutan, hiz+direksiyondan tahmini konum haritasi ----
+        harita_cercevesi = tk.LabelFrame(
+            ana, text="ROTA (TAHMINI)", fg="#66d9ef", bg="#252526",
+            font=("Sans", 10, "bold"), labelanchor="n", padx=8, pady=6
+        )
+        harita_cercevesi.grid(row=2, column=0, columnspan=4, padx=6, pady=6, sticky="nsew")
+        self.harita = HaritaPaneli(harita_cercevesi, genislik=920, yukseklik=240)
+        self.harita.pack()
+
     # ---- CSV kaydi (sartname 9.2.f/g/h) ----
     def _log_dosyasi_ac(self):
         os.makedirs(LOG_ISTENILEN_KLASORU, exist_ok=True)
@@ -255,6 +387,7 @@ class Arayuz(tk.Tk):
 
         print(f"Log (istenilen): {istenilen_yol}")
         print(f"Log (tam)      : {tam_yol}")
+        self._damga = damga
         return istenilen, tam
 
     def _log_satiri_yaz(self, veri: dict):
@@ -275,6 +408,45 @@ class Arayuz(tk.Tk):
         except (ValueError, OSError) as e:
             print(f"Log yazma hatasi: {e}")
 
+    # ---- rota kaydi (kapanista fotograf/video icin) ----
+    def _rota_kaydi_ekle(self, veri: dict):
+        if not _ROTA_DISA_AKTARIM_VAR:
+            return
+        try:
+            hiz = float(veri.get("aracHiz", "0") or 0)
+        except ValueError:
+            hiz = 0.0
+
+        try:
+            zaman_ms = int(float(veri.get("zaman_ms", "0") or 0))
+        except ValueError:
+            zaman_ms = None
+        if self._onceki_zaman_ms is not None and zaman_ms is not None and zaman_ms > self._onceki_zaman_ms:
+            dt = (zaman_ms - self._onceki_zaman_ms) / 1000.0
+        else:
+            dt = 0.1
+        self._onceki_zaman_ms = zaman_ms if zaman_ms is not None else self._onceki_zaman_ms
+
+        hizlanma = dt > 0 and ((hiz - self._onceki_hiz) / dt) > self.HIZLANMA_ESIGI
+        self._onceki_hiz = hiz
+
+        fren = veri.get("frenKontrol") == "1"
+
+        sicaklik_alarm = veri.get("asiriSicaklikKapatma") == "1" or veri.get("izoleAlarm") == "1"
+        if not sicaklik_alarm:
+            for alan in ("kabin", "bagajt", "sagmotor", "solmotor", "sagmotors", "solmotors",
+                         "bat1", "bat2", "bat3"):
+                try:
+                    if float(veri.get(alan, "0") or 0) >= self.SICAKLIK_ALARM_ESIGI:
+                        sicaklik_alarm = True
+                        break
+                except ValueError:
+                    pass
+
+        gecen_s = time.time() - self._rota_baslangic
+        self.rota_kayit.append((self.harita.x, self.harita.y, gecen_s, fren, hizlanma,
+                                 sicaklik_alarm, hiz))
+
     # ---- canli guncelleme ----
     def _kuyruk_isle(self):
         try:
@@ -288,6 +460,10 @@ class Arayuz(tk.Tk):
                     self._degerleri_guncelle(veri)
                     self._pil_gostergesini_guncelle(veri)
                     self._log_satiri_yaz(veri)
+                    self.harita.veri_ekle(veri.get("aracHiz", "0"), veri.get("direksiyon", "100"),
+                                           veri.get("zaman_ms", "0"))
+                    self.harita.kare_guncelle()
+                    self._rota_kaydi_ekle(veri)
                     self.paket_sayisi += 1
                     self.paket_lbl.config(text=f"Paket: {self.paket_sayisi}")
         except queue.Empty:
@@ -307,10 +483,120 @@ class Arayuz(tk.Tk):
             else:
                 etiket.config(text=deger, bg="#2d2d30")
 
+    # ---- kapanista: rota fotografi + hizlandirilmis rota videosu ----
+    def _rota_disa_aktar(self):
+        if not _ROTA_DISA_AKTARIM_VAR:
+            return
+        if len(self.rota_kayit) < 2:
+            print("Rota kaydi yetersiz, foto/video olusturulmadi.")
+            return
+
+        try:
+            os.makedirs(LOG_ROTA_KLASORU, exist_ok=True)
+            xs = [p[0] for p in self.rota_kayit]
+            ys = [p[1] for p in self.rota_kayit]
+            min_x, max_x = min(xs), max(xs)
+            min_y, max_y = min(ys), max(ys)
+            genislik_m = max(max_x - min_x, 5.0)
+            yukseklik_m = max(max_y - min_y, 5.0)
+
+            kenar_px = 900
+            pay_px = 70
+            olcek = (kenar_px - 2 * pay_px) / max(genislik_m, yukseklik_m)
+            resim_genislik = max(int(genislik_m * olcek + 2 * pay_px), 400)
+            resim_yukseklik = max(int(yukseklik_m * olcek + 2 * pay_px), 400)
+
+            def eksene(x, y):
+                return (pay_px + (x - min_x) * olcek, pay_px + (y - min_y) * olcek)
+
+            def segment_rengi(fren, hizlanma):
+                if fren:
+                    return "#c0392b"
+                if hizlanma:
+                    return "#f39c12"
+                return "#66d9ef"
+
+            n = len(self.rota_kayit)
+            fps = 30
+            toplam_sure_s = self.rota_kayit[-1][2]
+            hedef_video_s = min(max(toplam_sure_s / 20.0, 4.0), 25.0)
+            toplam_kare = max(int(fps * hedef_video_s), 10)
+
+            video_yol = os.path.join(LOG_ROTA_KLASORU, f"rota_video_{self._damga}.mp4")
+            yazici = cv2.VideoWriter(video_yol, cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                                      (resim_genislik, resim_yukseklik))
+
+            taban = Image.new("RGB", (resim_genislik, resim_yukseklik), "#1e1e1e")
+            taban_cizim = ImageDraw.Draw(taban)
+            onceki_index = 0
+            video_calisiyor = yazici.isOpened()
+
+            for kare_no in range(toplam_kare):
+                hedef_index = min(n - 1, max(1, round((kare_no + 1) / toplam_kare * (n - 1))))
+                for i in range(onceki_index + 1, hedef_index + 1):
+                    x0, y0 = self.rota_kayit[i - 1][:2]
+                    x1, y1, _, fren1, hiz1, _, _ = self.rota_kayit[i]
+                    taban_cizim.line([eksene(x0, y0), eksene(x1, y1)],
+                                      fill=segment_rengi(fren1, hiz1), width=3)
+                onceki_index = hedef_index
+
+                if video_calisiyor:
+                    kare_img = taban.copy()
+                    kare_cizim = ImageDraw.Draw(kare_img)
+                    cx, cy = eksene(*self.rota_kayit[min(hedef_index, n - 1)][:2])
+                    r = 7
+                    kare_cizim.ellipse([cx - r, cy - r, cx + r, cy + r], fill="#e10600",
+                                        outline="#ffffff")
+                    gecen = self.rota_kayit[min(hedef_index, n - 1)][2]
+                    kare_cizim.text((10, 10), f"{gecen:5.1f} s", fill="#ffffff")
+                    yazici.write(cv2.cvtColor(np.array(kare_img), cv2.COLOR_RGB2BGR))
+
+            if video_calisiyor:
+                yazici.release()
+                print(f"Rota videosu: {video_yol}")
+            else:
+                print("Video yazici acilamadi, video atlandi (foto yine olusturulacak).")
+
+            # ---- tam rota fotografi: biriken taban + alarm/baslangic/bitis + lejant ----
+            foto = taban.copy()
+            foto_cizim = ImageDraw.Draw(foto)
+            for (x, y, _, _, _, alarm, _) in self.rota_kayit:
+                if alarm:
+                    px, py = eksene(x, y)
+                    r = 4
+                    foto_cizim.ellipse([px - r, py - r, px + r, py + r],
+                                        fill="#ff0033", outline="#ffffff")
+
+            px0, py0 = eksene(*self.rota_kayit[0][:2])
+            foto_cizim.ellipse([px0 - 6, py0 - 6, px0 + 6, py0 + 6], fill="#2ecc71", outline="#ffffff")
+            pxs, pys = eksene(*self.rota_kayit[-1][:2])
+            foto_cizim.ellipse([pxs - 7, pys - 7, pxs + 7, pys + 7], fill="#e10600", outline="#ffffff")
+
+            lejant = [("#66d9ef", "Normal"), ("#c0392b", "Fren"),
+                      ("#f39c12", "Hizlanma"), ("#ff0033", "Sicaklik/Izole Alarm"),
+                      ("#2ecc71", "Baslangic"), ("#e10600", "Bitis")]
+            ly = 8
+            for renk, etiket in lejant:
+                foto_cizim.rectangle([8, ly, 22, ly + 12], fill=renk)
+                foto_cizim.text((28, ly), etiket, fill="#ffffff")
+                ly += 16
+
+            max_hiz = max(p[6] for p in self.rota_kayit)
+            baslik = (f"Mesafe: {self.harita.toplam_mesafe:.1f} m | "
+                      f"Max hiz: {max_hiz:.1f} km/h | Sure: {toplam_sure_s:.0f} s")
+            foto_cizim.text((8, resim_yukseklik - 16), baslik, fill="#ffffff")
+
+            foto_yol = os.path.join(LOG_ROTA_KLASORU, f"rota_{self._damga}.png")
+            foto.save(foto_yol)
+            print(f"Rota fotografi: {foto_yol}")
+        except Exception as e:
+            print(f"Rota disa aktarma hatasi: {e}")
+
     def kapat(self):
         self.okuyucu.durdur.set()
         self.log_istenilen.close()
         self.log_tam.close()
+        self._rota_disa_aktar()
         self.destroy()
 
 
@@ -323,7 +609,12 @@ def main():
 
     uygulama = Arayuz(port)
     uygulama.protocol("WM_DELETE_WINDOW", uygulama.kapat)
-    uygulama.mainloop()
+    try:
+        uygulama.mainloop()
+    except KeyboardInterrupt:
+        # Terminalden Ctrl+C ile kapatilirsa da rota kaydi (foto/video) alinsin -
+        # WM_DELETE_WINDOW (pencere X'i) sadece fare ile kapatinca tetikleniyordu.
+        uygulama.kapat()
 
 
 if __name__ == "__main__":
