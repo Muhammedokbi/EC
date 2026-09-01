@@ -1,5 +1,7 @@
 // elektronik diferansiyel - DUZELTILMIS SURUM
 #include "EasyNextionLibrary.h"
+#include <SPI.h>
+#include <SD.h>
 EasyNex nextion(Serial6);
 
 // NOT: batarya_sicaklik (12) tanimi SENSOR1 (12) ile CAKISIYORDU, kaldirildi.
@@ -72,6 +74,13 @@ float mappedBat;
 
 byte hiz_set = 0;
 byte sag_kapi_val, sol_kapi_val, bagaj_val, kaput_val;
+
+// Kaput sensoru arizali oldugunda ekranda durumu ELLE zorlamak icin:
+//   1 = Manuel ACIK  (sensor yok sayilir, hep "Open" gosterilir)
+//   2 = Manuel KAPALI (sensor yok sayilir, hep "Close" gosterilir)
+//   3 = OTONOM        (gercek kaput_pin sensorunden okunur - normal mod)
+// Sensor tamir edilince bu deger 3 yapilip gercek sensore geri donulur.
+int kaputModu = 3;
 byte kapi_durum = 2;
 byte kapi1_durum = 9;
 String sagkapi_durum, solkapi_durum, bagaj_durum, kaput_durum;
@@ -97,6 +106,15 @@ int SolPWM = 0, SolRPM = 0;
 int SolAHam = 0;
 int SagPWM = 0, SagRPM = 0;
 int SagAHam = 0;
+// Akim sensorlerinin "sifir akim" ham ADC degeri - acilista setup() icinde
+// otomatik kalibre edilir (varsayilan 190, gozlemlenen bosta deger).
+int sagAkimSifirHam = 190;
+int solAkimSifirHam = 190;
+// Ekranda gosterilecek PWM (GAZ_MAX_PWM ne olursa olsun her zaman 0-255
+// olceginde): SagPWM/SolPWM'in GAZ_MAX_PWM'e gore orani 0-255'e yeniden
+// olceklenir, boylece GAZ_MAX_PWM dusurulse bile pedal sonuna kadar
+// basilinca ekran yine 255 gosterir.
+int SagPWM_ekran = 0, SolPWM_ekran = 0;
 int ibreHiz;
 float aracHiz;
 float F_HIZ;
@@ -133,9 +151,35 @@ int gazLimit = 250;
 int izLimit = 100;
 String LimitVeri = "0,0,0,0,0,0,0";
 
+// Full pedalda motorlara gidecek GERCEK maksimum PWM (0-255).
+// Gucu/hizi kisitlamak icin dusur (orn. 200). Ekrandaki SagPWM/SolPWM
+// gostergesi yine de 0-255 olceginde gosterilir (bkz. nextion_deger_duzenle) -
+// yani bu deger 200 iken pedal sonuna kadar basilinca ekran yine 255 gosterir,
+// ama motora giden gercek PWM 200'de kalir.
+int GAZ_MAX_PWM = 255;
+
+// Diferansiyel tam kilit direksiyonda ic tekeri asiri yavaslatabiliyor
+// (int yuvarlamayla 0'a bile dusebiliyor) - bu da araci fiilen TEK MOTORLA
+// surmeye zorlayip sasi/rot/surucu uzerinde asimetrik yuke yol aciyordu.
+// Arac hareket halindeyken (hiz>0) hicbir teker bu tabanin altina dusmesin.
+const int MIN_TEKER_PWM = 70;
+
+const float WH_PAKET_KAPASITE = 6900.0f; // arayuz.py WH_PAKET_KAPASITE ile senkron tutulmali
+String sdDosyaAdi;
+bool sdHazir = false;
+unsigned long lastSdMs = 0;
+
 unsigned long LastSendTime = 0;
 volatile long encoderPosition1 = 0;
 volatile long encoderPosition2 = 0;
+
+// PPR (turda kac darbe) KALIBRASYONU icin: rpm_oku() 100ms'de bir
+// encoderPosition1/2'yi sifirlayip okuyor, bu yuzden elle test icin ayri,
+// hic sifirlanmayan bir toplam sayac lazim. Kullanimi: Serial Monitor'de
+// "KALIBRASYON" satirini izle, tekeri elle TAM 1 TUR cevir, degerin ne kadar
+// arttigina bak - o fark = enkoderin gercek PPR degeri.
+volatile long encoderKalibrasyon1 = 0;
+volatile long encoderKalibrasyon2 = 0;
 const int PULSES_PER_REVOLUTION = 360;
 
 const float tekerCapi = 34.0;      // cm
@@ -233,8 +277,8 @@ float hizFiltre(float yeniHiz) {
   return (movingAverage + median) / 2.0;
 }
 //--------------------------------------------------------------------------------------------
-void handleEncoder1Interrupt() { encoderPosition1++; }
-void handleEncoder2Interrupt() { encoderPosition2++; }
+void handleEncoder1Interrupt() { encoderPosition1++; encoderKalibrasyon1++; }
+void handleEncoder2Interrupt() { encoderPosition2++; encoderKalibrasyon2++; }
 //--------------------------------------------------------------------------------------------
 // Debounce'lu buton okuma: basma aninda (dusen kenar) true doner
 bool butonBasildi(uint8_t pin, int &lastState, unsigned long &lastChangeMs) {
@@ -338,6 +382,50 @@ void setup()
     Serial.print("Direksiyon merkez kalibrasyonu: ");
     Serial.println(direksiyonMerkezHam);
   }
+
+  // ---- AKIM SENSORU SIFIR NOKTASI OTOMATIK KALIBRASYONU ----
+  // ONEMLI: Kontak acilirken motor suruculeri KAPALI/akim cekmiyor olmali!
+  // Sabit "150" referansi gercek donanimda tam sifir akimi karsilamiyordu
+  // (bosta ~190-270 civari okunuyordu, bu da motor kapaliyken bile ~1.5A
+  // gibi sahte bir deger gostermesine sebep oluyordu). Simdi acilista
+  // gercek "sifir akim" ham degeri olculup referans olarak kaydediliyor.
+  {
+    long toplamSag = 0, toplamSol = 0;
+    for (int i = 0; i < 30; i++) {
+      toplamSag += analogRead(sag_mot_akim_sensor);
+      toplamSol += analogRead(sol_mot_akim_sensor);
+      delay(5);
+    }
+    sagAkimSifirHam = toplamSag / 30;
+    solAkimSifirHam = toplamSol / 30;
+    Serial.print("Akim sifir kalibrasyonu -> sag: ");
+    Serial.print(sagAkimSifirHam);
+    Serial.print("  sol: ");
+    Serial.println(solAkimSifirHam);
+  }
+
+  sdHazir = SD.begin(BUILTIN_SDCARD);
+  if (sdHazir) {
+    char ad[16];
+    int n = 0;
+    do {
+      snprintf(ad, sizeof(ad), "TEL%03d.CSV", n);
+      n++;
+    } while (SD.exists(ad) && n < 1000);
+    sdDosyaAdi = ad;
+
+    File baslikDosya = SD.open(ad, FILE_WRITE);
+    if (baslikDosya) {
+      baslikDosya.println("zaman_damgasi;hiz_kmh;batarya_sicaklik;V_bat;kalan_enerji_Wh");
+      baslikDosya.close();
+      Serial.print("SD log: ");
+      Serial.println(ad);
+    } else {
+      sdHazir = false;
+    }
+  } else {
+    Serial.println("SD kart baslatilamadi!");
+  }
 }
 //*****************************************************************************************************
 void loop()
@@ -383,8 +471,19 @@ void loop()
     else
     {
       Serial.println("baglanti gitti aga");
+      sd_not_yaz("telem yok");
+      // Serial5'e dokunmadan (kilitlenme riski olmadan) taze paketi olustur
+      // ve kuyruga ekle - baglanti geri gelince gonderKalanVeri() bunu da
+      // yer istasyonuna yollayacak, kaybolan veri gercekten kaybolmaz.
+      telemetri_olustur();
+      remainData += telemetri;
     }
     LastSendTime = millis();
+  }
+
+  if (millis() - lastSdMs >= 200) {
+    lastSdMs = millis();
+    sd_telemetri_yaz();
   }
 
   // ---- Nextion yazimi (100 ms'de bir, delay YOK) ----
@@ -397,6 +496,8 @@ void loop()
   // ---- Debug ciktilari (500 ms'de bir; her dongude yazmak donguyu yavaslatiyordu) ----
   if (millis() - lastDebugMs >= 500) {
     lastDebugMs = millis();
+    Serial.print("KALIBRASYON solEnkoder:"); Serial.print(encoderKalibrasyon1);
+    Serial.print("  sagEnkoder:"); Serial.println(encoderKalibrasyon2);
     Serial.print("sag PWM:"); Serial.println(SagPWM);
     Serial.print("sol PWM:"); Serial.println(SolPWM);
     Serial.print("sag RPM:"); Serial.println(SagRPM);
@@ -484,7 +585,7 @@ void ADAS_hiz_oku()
   if (butonBasildi(HIZ_UP_Pin, upLast, upChangeMs))
   {
     Serial.println("HIZ_UP - hedef artirildi");
-    cruisePWM = constrain(cruisePWM + 5, 0, 255);
+    cruisePWM = constrain(cruisePWM + 5, 0, GAZ_MAX_PWM);
     target_rpm = mevcutRPM;
     Serial.print("target: "); Serial.println(target_rpm);
   }
@@ -493,7 +594,7 @@ void ADAS_hiz_oku()
   if (butonBasildi(HIZ_DOWN_Pin, downLast, downChangeMs))
   {
     Serial.println("HIZ_DOWN - hedef azaltildi");
-    cruisePWM = constrain(cruisePWM - 5, 0, 255);
+    cruisePWM = constrain(cruisePWM - 5, 0, GAZ_MAX_PWM);
     target_rpm = mevcutRPM;
     Serial.print("target: "); Serial.println(target_rpm);
   }
@@ -522,7 +623,7 @@ void cruiseControlPWMUpdate()
 //-----------------------------------------------------------------
 void diferansiyel_hesapla()
 {
-  hiz = map(gaz_pedal_sensor_degeri, 158, 630, 0, 255);
+  hiz = map(gaz_pedal_sensor_degeri, 158, 630, 0, GAZ_MAX_PWM);
 
   // OLU BOLGE: pedal bosta iken (raw < 270) motor donmesin.
   // gaz_pedal_sensor_oku() icindeki ayni kontrol burada da UYGULANMALI,
@@ -547,9 +648,11 @@ void diferansiyel_hesapla()
     disTekerHizi = (disYaricap / donusYaricapi) * hiz;
 
     // ---- DIFERANSIYEL KAZANCI ----
-    // Olculen fark (~20) yetersiz bulundu, 2 kat guclendirildi (~40 hedefi).
-    // hiz sabit kalir, sadece sag-sol arasindaki FARK buyutulur.
-    const float DIFERANSIYEL_KAZANC = 2.0;
+    // 1.0 = referans koddaki (RobotaksiDiferansiyelOrnekKodunu.ino) gibi SAF
+    // Ackermann orani, yapay buyutme yok. Eskiden 2.0 idi (fark 2 kat
+    // guclendiriliyordu) ama bu, ic tekerin dusuk hizda/tam kilitte asiri
+    // yavaslamasini (MIN_TEKER_PWM tabanina ragmen) kotulestiriyordu.
+    const float DIFERANSIYEL_KAZANC = 1.0;
     float fark = (disTekerHizi - icTekerHizi) * DIFERANSIYEL_KAZANC / 2.0;
     disTekerHizi = hiz + fark;
     icTekerHizi  = hiz - fark;
@@ -557,8 +660,15 @@ void diferansiyel_hesapla()
     icTekerHizi = disTekerHizi = hiz;
   }
 
-  SagPWM = constrain((int)disTekerHizi, 0, 255);
-  SolPWM = constrain((int)icTekerHizi, 0, 255);
+  SagPWM = constrain((int)disTekerHizi, 0, GAZ_MAX_PWM);
+  SolPWM = constrain((int)icTekerHizi, 0, GAZ_MAX_PWM);
+
+  // Hareket halindeyken (gaza basiliyken) hicbir teker MIN_TEKER_PWM altina
+  // dusmesin - tek motorla surme durumunu engeller (bkz. yukaridaki not).
+  if (hiz > 0) {
+    SagPWM = constrain(max(SagPWM, MIN_TEKER_PWM), 0, GAZ_MAX_PWM);
+    SolPWM = constrain(max(SolPWM, MIN_TEKER_PWM), 0, GAZ_MAX_PWM);
+  }
 }
 //-----------------------------------------------------------------
 void gaz_pedal_sensor_oku()
@@ -569,7 +679,7 @@ void gaz_pedal_sensor_oku()
   gaz_pedal_sensor_degeri_ham = analogRead(gaz_pedal_sensor);
   gaz_pedal_sensor_degeri = constrain(gaz_pedal_sensor_degeri_ham, 158, 630);
 
-  int pwm = map(gaz_pedal_sensor_degeri, 158, 630, 0, 255);
+  int pwm = map(gaz_pedal_sensor_degeri, 158, 630, 0, GAZ_MAX_PWM);
 
   // OLU BOLGE: pedal bosta iken (olculen ham deger ~260-263) motor donmesin.
   if (gaz_pedal_sensor_degeri_ham < 270) pwm = 0;
@@ -619,19 +729,22 @@ void akim_oku()
   // civarinda cikiyor, hicbir zaman 700'e yaklasmiyor. Bu yuzden constrain()
   // her zaman tabana (700) kelepceleyip deger SABIT 3.50 gorunuyordu -
   // pedala ne kadar basilirsa basilsin hic degismiyordu.
-  // Simdi gercek gozlemlenen aralik (150-700, pay birakilarak) kullaniliyor
-  // ve yon duzeltildi (ham deger arttikca akim da artiyor, gozlemlendigi gibi).
+  // DUZELTME: sabit "150" alt sinir gercek sifir akimi karsilamiyordu -
+  // motor suruculeri kapaliyken bile boyle sahte bir deger (~1.5A) gosteriyordu.
+  // Artik alt sinir setup() icinde acilista olculen GERCEK sifir akim ham
+  // degeri (sagAkimSifirHam/solAkimSifirHam) - boylece motor gercekten
+  // akim cekmiyorken mappedSag/mappedSol kesin 0.0 cikiyor.
   // NOT: bu hala gercek Amper degeri DEGIL, sadece 0-10 arasi RELATIF bir
   // olcek - gercek Amper kalibrasyonu icin sensorun mV/A hassasiyeti ya da
   // bilinen bir yukte gercek Amper olcumu (pens ampermetre) gerekiyor.
   // Ust sinir kalkista beklenen ~20A toplama (motor basina ~10A) gore
   // oranti ile buyutuldu; gercek kalibrasyon verisi gelince degistirilmeli.
-  float sg = constrain((float)SagAHam, 150.0f, 700.0f);
-  float sl = constrain((float)SolAHam, 150.0f, 700.0f);
+  float sg = constrain((float)SagAHam, (float)sagAkimSifirHam, 700.0f);
+  float sl = constrain((float)SolAHam, (float)solAkimSifirHam, 700.0f);
 
   // Float map ile gercek ondalikli deger
-  mappedSag = fmapf(sg, 150, 700, 0.0, 10.0);
-  mappedSol = fmapf(sl, 150, 700, 0.0, 10.0);
+  mappedSag = fmapf(sg, sagAkimSifirHam, 700, 0.0, 10.0);
+  mappedSol = fmapf(sl, solAkimSifirHam, 700, 0.0, 10.0);
 
   // ANA AKIM SENSORU (A13) FIZIKSEL OLARAK BAGLI DEGIL: bosta kalan pin
   // gurultu okuyor, motor calisinca da degismiyor. Sensor takilana kadar
@@ -828,8 +941,8 @@ void rpm_oku()
     // Cruise RPM duzeltmesi (PWM'e uygulama cruiseControlPWMUpdate'te yapiliyor)
     if (cruiseControlActive)
     {
-      if (mevcutRPM > target_rpm)      cruisePWM = constrain(cruisePWM - 1, 0, 255);
-      else if (mevcutRPM < target_rpm) cruisePWM = constrain(cruisePWM + 1, 0, 255);
+      if (mevcutRPM > target_rpm)      cruisePWM = constrain(cruisePWM - 1, 0, GAZ_MAX_PWM);
+      else if (mevcutRPM < target_rpm) cruisePWM = constrain(cruisePWM + 1, 0, GAZ_MAX_PWM);
     }
 
     aracHiz = ((mevcutRPM) * 1.8 * 60) / 1000.0;
@@ -906,7 +1019,10 @@ void kapi_oku()
   sag_kapi_val = digitalRead(sag_kapi_pin);
   sol_kapi_val = digitalRead(sol_kapi_pin);
   bagaj_val    = digitalRead(bagaj_pin);
-  kaput_val    = digitalRead(kaput_pin);
+
+  if (kaputModu == 1)      { kaput_val = 1; }              // Manuel ACIK
+  else if (kaputModu == 2) { kaput_val = 0; }              // Manuel KAPALI
+  else                     { kaput_val = digitalRead(kaput_pin); } // OTONOM
 
   if (sol_kapi_val == 0 && sag_kapi_val == 0) { kapi_durum = 84; }
   if (sol_kapi_val == 0 && sag_kapi_val == 1) { kapi_durum = 82; }
@@ -920,13 +1036,20 @@ void kapi_oku()
 }
 //-----------------------------------------------------------------
 // 20S LiFePO4 paket voltajindan YAKLASIK SOC (%) tablosu.
-// LiFePO4 egrisi cok yatay oldugu icin bu degerler kesin degil - gercek
-// BMS SOC verisi geldiginde bu fonksiyon kaldirilip dogrudan onunla
-// degistirilmeli. Nokta sayisi arttirilarak/degerler olcum ile
-// duzeltilerek dogruluk iyilestirilebilir.
-const int SOC_TABLO_ADEDI = 11;
-const float SOC_VOLTAJ[SOC_TABLO_ADEDI] = {50.0f, 62.6f, 64.0f, 64.4f, 65.0f, 65.2f, 65.4f, 66.0f, 66.4f, 67.0f, 73.0f};
-const float SOC_YUZDE[SOC_TABLO_ADEDI]  = {0.0f,  10.0f, 20.0f, 30.0f, 40.0f, 50.0f, 60.0f, 70.0f, 80.0f, 90.0f, 100.0f};
+// Uretici referans egrisinin SEKLI (3.2V nominal LiFePO4 hucre, "Li Time"
+// hucre gerilim tablosu, 20S icin x20 olceklendi) korunuyor, AMA gercek
+// BMS okumasina (64.6V paket voltajinda BMS %62 gosterdi) gore tum eksen
+// 2.32V asagi kaydirildi - cunku bu paketin gercek voltaj-SOC davranisi
+// jenerik hucre spesinden farkli cikti (BMS'in coulomb-counting degeri
+// gercek referans kabul edildi, jenerik hucre tablosu degil):
+//   %100 -> 70.7V   %75 -> 66.7V   %50 -> 62.7V   %25 -> 58.7V   %0 -> 47.7V
+// NOT: hala sadece TEK gercek noktaya (64.6V=%62) gore kalibre edilmis bir
+// kaydirma - baska sarj seviyelerinde BMS ile karsilastirilip gerekirse
+// nokta nokta duzeltilmeli. Gercek BMS SOC verisi Teensy'ye aktarilabilirse
+// bu fonksiyon kaldirilip dogrudan onunla degistirilmeli.
+const int SOC_TABLO_ADEDI = 5;
+const float SOC_VOLTAJ[SOC_TABLO_ADEDI] = {47.7f, 58.7f, 62.7f, 66.7f, 70.7f};
+const float SOC_YUZDE[SOC_TABLO_ADEDI]  = {0.0f,  25.0f, 50.0f, 75.0f, 100.0f};
 
 int batteryPercentFromVoltage(float voltaj)
 {
@@ -936,7 +1059,8 @@ int batteryPercentFromVoltage(float voltaj)
   for (int i = 0; i < SOC_TABLO_ADEDI - 1; i++) {
     if (voltaj >= SOC_VOLTAJ[i] && voltaj <= SOC_VOLTAJ[i + 1]) {
       float oran = (voltaj - SOC_VOLTAJ[i]) / (SOC_VOLTAJ[i + 1] - SOC_VOLTAJ[i]);
-      return (int)(SOC_YUZDE[i] + oran * (SOC_YUZDE[i + 1] - SOC_YUZDE[i]));
+      // (int) direkt kesiyordu (61.9 -> 61); +0.5 ile en yakina yuvarlaniyor.
+      return (int)(SOC_YUZDE[i] + oran * (SOC_YUZDE[i + 1] - SOC_YUZDE[i]) + 0.5f);
     }
   }
   return 0;
@@ -1018,6 +1142,12 @@ void nextion_deger_duzenle()
 
   hizLimit_pco = cruiseControlActive ? 65535 : 0;
 
+  // Ekran gostergesi GAZ_MAX_PWM'den bagimsiz hep 0-255 olceginde olsun.
+  SagPWM_ekran = (GAZ_MAX_PWM > 0) ? map(SagPWM, 0, GAZ_MAX_PWM, 0, 255) : 0;
+  SolPWM_ekran = (GAZ_MAX_PWM > 0) ? map(SolPWM, 0, GAZ_MAX_PWM, 0, 255) : 0;
+  SagPWM_ekran = constrain(SagPWM_ekran, 0, 255);
+  SolPWM_ekran = constrain(SolPWM_ekran, 0, 255);
+
   if (frenKontrol) { Fren_pco = 63488; Fren_bco = 65504; }
   else             { Fren_pco = 50712; Fren_bco = 0; }
 
@@ -1075,7 +1205,7 @@ void nextion_yaz()
   nextion.writeNum("BatCap.val", BatCap);           nextion.writeNum("BatCap.pco", BatCap_pco);
   nextion.writeStr("BatAkim.txt", String(mappedBat, 2));    nextion.writeNum("BatAkim.pco", BatAkim_pco);
 
-  nextion.writeNum("SolPWM.val", SolPWM);
+  nextion.writeNum("SolPWM.val", SolPWM_ekran);
   nextion.writeNum("SolRPM.val", SolRPM);
   nextion.writeStr("SolA.txt", String(mappedSol, 2));
 
@@ -1084,7 +1214,7 @@ void nextion_yaz()
   nextion.writeNum("ibreDaci.val", ibreDaci);
   nextion.writeNum("dAci.val", dAci);
 
-  nextion.writeNum("SagPWM.val", SagPWM);
+  nextion.writeNum("SagPWM.val", SagPWM_ekran);
   nextion.writeNum("SagRPM.val", SagRPM);
   nextion.writeStr("SagA.txt", String(mappedSag, 2));
 
@@ -1119,7 +1249,48 @@ void nextion_yaz()
   nextion.writeNum("Fren.bco", Fren_bco);
 }
 //-----------------------------------------------------------------
-void telemetri_yaz()
+void sd_not_yaz(const char* notMetni)
+{
+  if (!sdHazir) return;
+
+  unsigned long ms = millis();
+  unsigned int saat = (ms / 3600000UL) % 24;
+  unsigned int dk = (ms / 60000UL) % 60;
+  unsigned int sn = (ms / 1000UL) % 60;
+
+  char satir[64];
+  snprintf(satir, sizeof(satir), "%02u:%02u:%02u;;%s;;", saat, dk, sn, notMetni);
+
+  File dosya = SD.open(sdDosyaAdi.c_str(), FILE_WRITE);
+  if (dosya) {
+    dosya.println(satir);
+    dosya.close();
+  }
+}
+
+void sd_telemetri_yaz()
+{
+  if (!sdHazir) return;
+
+  unsigned long ms = millis();
+  unsigned int saat = (ms / 3600000UL) % 24;
+  unsigned int dk = (ms / 60000UL) % 60;
+  unsigned int sn = (ms / 1000UL) % 60;
+
+  float kalanEnerjiWh = WH_PAKET_KAPASITE * (BatCap / 100.0f);
+
+  char satir[96];
+  snprintf(satir, sizeof(satir), "%02u:%02u:%02u;%.2f;%d;%.1f;%.1f",
+           saat, dk, sn, aracHiz, bpaketi, izoleVoltaj, kalanEnerjiWh);
+
+  File dosya = SD.open(sdDosyaAdi.c_str(), FILE_WRITE);
+  if (dosya) {
+    dosya.println(satir);
+    dosya.close();
+  }
+}
+
+void telemetri_olustur()
 {
   telemetri = "#" + String(LastSendTime) + ';' +
               String(aracHiz) + ';' +
@@ -1176,9 +1347,14 @@ void telemetri_yaz()
               String(bat3) + ';' +
               String(mappedBat) + ';' +
               String(ibreHiz) + '*' + '\n';
+  paketNo++;
+}
+
+void telemetri_yaz()
+{
+  telemetri_olustur();
   Serial.println(telemetri);
   Serial5.print(telemetri);
-  paketNo++;
 }
 //-------------------------------------------------------------------------------
 void limit_oku()

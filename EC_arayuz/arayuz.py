@@ -42,7 +42,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_ISTENILEN_KLASORU = os.path.join(BASE_DIR, "log_istenilen")
 LOG_TAM_KLASORU = os.path.join(BASE_DIR, "log_tam")
 LOG_ROTA_KLASORU = os.path.join(BASE_DIR, "log_rota")
-WH_PAKET_KAPASITE = 0  # TODO: batarya paketinin toplam kapasitesi (Wh) - ogrenince buraya gir
+LOG_EXCEL_KLASORU = os.path.join(BASE_DIR, "log_excel")
+WH_PAKET_KAPASITE = 6900  # batarya paketinin gercek toplam enerji kapasitesi (Wh)
 
 # AnaBeyinTEENSY.ino -> telemetri_yaz() ile AYNI SIRADA olmali
 # (EDiferansiyel/direksiyon/hiz alanlari firmware'de hala gonderiliyor,
@@ -217,6 +218,7 @@ class Arayuz(tk.Tk):
     # rota kaydi (fotograf/video) icin esikler
     HIZLANMA_ESIGI = 5.0       # km/h/s uzerinde ivme "hizlaniyor" sayilir
     SICAKLIK_ALARM_ESIGI = 60  # firmware SICAKLIK_FLASOR_ESIK ile ayni
+    BAGLANTI_KOPUK_ESIK_S = 2.0  # bu sureden fazla paket gelmezse "koptu" uyarisi
 
     def __init__(self, port: str):
         super().__init__()
@@ -224,9 +226,12 @@ class Arayuz(tk.Tk):
         self.geometry("980x820")
         self.configure(bg="#1e1e1e")
 
+        self.port = port
         self.kuyruk = queue.Queue()
         self.deger_etiketleri = {}
         self.paket_sayisi = 0
+        self.son_paket_zamani = None
+        self._baglanti_kopuk = False
 
         # rota kaydi (fotograf/video icin, capsiz - kapanista disa aktarilir)
         self.rota_kayit = []
@@ -242,6 +247,7 @@ class Arayuz(tk.Tk):
         self.okuyucu = SeriOkuyucu(port, self.kuyruk)
         self.okuyucu.start()
         self.after(100, self._kuyruk_isle)
+        self.after(500, self._baglanti_izle)
 
     # ---- arayuz kurulumu ----
     def _durum_cubugu_olustur(self):
@@ -373,11 +379,13 @@ class Arayuz(tk.Tk):
     def _log_dosyasi_ac(self):
         os.makedirs(LOG_ISTENILEN_KLASORU, exist_ok=True)
         os.makedirs(LOG_TAM_KLASORU, exist_ok=True)
-        damga = f"{datetime.now():%Y%m%d_%H%M%S}"
+        # Okunur zaman damgasi: "2026-09-01_13-28-11" gibi - saat/dk/sn ayraclarla
+        # net gorunur (Windows dosya adinda ":" gecmedigi icin "-" kullanildi).
+        damga = f"{datetime.now():%Y-%m-%d_%H-%M-%S}"
 
         istenilen_yol = os.path.join(LOG_ISTENILEN_KLASORU, f"telemetri_{damga}.csv")
         istenilen = open(istenilen_yol, "w", encoding="utf-8")
-        istenilen.write("zaman_ms;hiz_kmh;T_bat_C;V_bat;kalan_enerji_Wh\n")
+        istenilen.write("zaman_damgasi;hiz_kmh;batarya_sicaklik;V_bat;kalan_enerji_Wh\n")
         istenilen.flush()
 
         tam_yol = os.path.join(LOG_TAM_KLASORU, f"telemetri_{damga}.csv")
@@ -388,18 +396,24 @@ class Arayuz(tk.Tk):
         print(f"Log (istenilen): {istenilen_yol}")
         print(f"Log (tam)      : {tam_yol}")
         self._damga = damga
+        self._istenilen_yol = istenilen_yol
+        self._tam_yol = tam_yol
         return istenilen, tam
 
     def _log_satiri_yaz(self, veri: dict):
         try:
-            zaman_ms = veri.get("zaman_ms", "0")
+            # zaman_damgasi: firmware'in millis() tabanli zaman_ms alani yerine,
+            # paketin ground station'a ULASTIGI ANDAKI gercek saat (HH:MM:SS) -
+            # boylece satirlar "kart acilalidan beri gecen sure" degil, okunur
+            # bir saat gosteriyor.
+            zaman_damgasi = datetime.now().strftime("%H:%M:%S")
             hiz_kmh = veri.get("aracHiz", "0")
-            t_bat_c = veri.get("bpaketi", "0")
+            batarya_sicaklik = veri.get("bpaketi", "0")
             v_bat = veri.get("BatVolt", "0")
             bat_cap = float(veri.get("BatCap", "0") or 0)
             kalan_enerji_wh = WH_PAKET_KAPASITE * (bat_cap / 100.0)
             self.log_istenilen.write(
-                f"{zaman_ms};{hiz_kmh};{t_bat_c};{v_bat};{kalan_enerji_wh:.1f}\n"
+                f"{zaman_damgasi};{hiz_kmh};{batarya_sicaklik};{v_bat};{kalan_enerji_wh:.1f}\n"
             )
             self.log_istenilen.flush()
 
@@ -457,6 +471,10 @@ class Arayuz(tk.Tk):
                 elif tur == "hata":
                     self.durum_lbl.config(text=veri, fg="#f14c4c")
                 elif tur == "veri":
+                    self.son_paket_zamani = time.time()
+                    if self._baglanti_kopuk:
+                        self._baglanti_kopuk = False
+                        self.durum_lbl.config(text=f"Baglandi: {self.port}", fg="#4ec9b0")
                     self._degerleri_guncelle(veri)
                     self._pil_gostergesini_guncelle(veri)
                     self._log_satiri_yaz(veri)
@@ -469,6 +487,17 @@ class Arayuz(tk.Tk):
         except queue.Empty:
             pass
         self.after(100, self._kuyruk_isle)
+
+    def _baglanti_izle(self):
+        if self.son_paket_zamani is not None:
+            gecen = time.time() - self.son_paket_zamani
+            if gecen >= self.BAGLANTI_KOPUK_ESIK_S:
+                self._baglanti_kopuk = True
+                self.durum_lbl.config(
+                    text=f"BAGLANTI KOPTU! Son paket {gecen:.0f} sn once",
+                    fg="#f14c4c",
+                )
+        self.after(500, self._baglanti_izle)
 
     def _degerleri_guncelle(self, veri: dict):
         for alan, etiket in self.deger_etiketleri.items():
@@ -592,10 +621,38 @@ class Arayuz(tk.Tk):
         except Exception as e:
             print(f"Rota disa aktarma hatasi: {e}")
 
+    # ---- Excel (.xlsx) disa aktarma ----
+    # Canli akista her paket icin xlsx yeniden yazmak (openpyxl tum dosyayi
+    # bellekte tutup save()'de yeniden yazar) 200ms periyotta performans
+    # sorunu yaratirdi. Bunun yerine CSV'ler (guvenilir, canli kaynak)
+    # kapanista tek seferde xlsx'e donusturulur - istenilen ve tam, ayni
+    # workbook icinde iki ayri sayfa olarak.
+    def _excel_disa_aktar(self):
+        try:
+            import openpyxl
+        except ImportError:
+            print("openpyxl yuklu degil, Excel disa aktarimi atlandi (pip install openpyxl)")
+            return
+        try:
+            os.makedirs(LOG_EXCEL_KLASORU, exist_ok=True)
+            wb = openpyxl.Workbook()
+            wb.remove(wb.active)
+            for ad, yol in (("Istenilen", self._istenilen_yol), ("Tam", self._tam_yol)):
+                sayfa = wb.create_sheet(ad)
+                with open(yol, "r", encoding="utf-8") as f:
+                    for satir in f:
+                        sayfa.append(satir.rstrip("\n").split(";"))
+            excel_yol = os.path.join(LOG_EXCEL_KLASORU, f"telemetri_{self._damga}.xlsx")
+            wb.save(excel_yol)
+            print(f"Log (excel)    : {excel_yol}")
+        except OSError as e:
+            print(f"Excel disa aktarma hatasi: {e}")
+
     def kapat(self):
         self.okuyucu.durdur.set()
         self.log_istenilen.close()
         self.log_tam.close()
+        self._excel_disa_aktar()
         self._rota_disa_aktar()
         self.destroy()
 
