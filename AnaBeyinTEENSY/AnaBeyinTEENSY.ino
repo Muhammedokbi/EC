@@ -228,8 +228,8 @@ float icTekerHizi, disTekerHizi;
 int hiz = 0;
 int FDeger = 1;
 
-int EDiferansiyel = 1; // GECICI: Nextion butonu duzelene kadar diferansiyel
-                        // her zaman ACIK baslasin diye sabitlendi
+int EDiferansiyel = 0; // GECICI: diferansiyel KAPALI baslasin diye sabitlendi
+                        // (kod aynen duruyor, sadece devre disi)
 int edf_pco;
 String edf_durum;
 String remainData = "";
