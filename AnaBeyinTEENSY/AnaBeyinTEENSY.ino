@@ -140,12 +140,15 @@ int bat1 = 0, bat2 = 0, bat3 = 0;
 int izolasyon = 0;
 
 // ---- IZOLE karti (STM32, izolasyon izleme) - Serial4 uzerinden geliyor ----
-// Paket formati: "#voltaj,direncKOhm,izoleBit,alarmBit*\n"
+// Paket formati: "#voltaj,direncKOhm,izoleBit,alarmBit,pozitifBit*\n"
 float izoleVoltaj = 0.0f;
 int izoleDirencKOhm = 0;
 bool izoleOK = false;
 bool izoleAlarm = false;
+bool izolePozitif = false;
 String izoleBuffer = "";
+String izoleDurum = "";
+int izoleDurum_pco = 0;
 
 // ---- JK-BMS (BLE koprusu, ESP32 uzerinden) - Serial5 uzerinden geliyor (TelemBms==2) ----
 // Paket formati (bkz. ESP32_JK_BMS_BLE.ino):
@@ -909,7 +912,7 @@ void sicaklik_oku()
 }
 //-----------------------------------------------------------------
 // IZOLE KARTI OKUMA:
-// STM32 izolasyon karti Serial4 uzerinden "#voltaj,direncKOhm,izoleBit,alarmBit*\n"
+// STM32 izolasyon karti Serial4 uzerinden "#voltaj,direncKOhm,izoleBit,alarmBit,pozitifBit*\n"
 // paketi gonderiyor (bkz. IZOLE.ino). sicaklik_oku() ile ayni desen.
 void izole_oku()
 {
@@ -927,10 +930,10 @@ void izole_oku()
       if (basIdx != -1 && sonIdx != -1 && sonIdx > basIdx) {
         String veriKismi = izoleBuffer.substring(basIdx + 1, sonIdx);
 
-        float degerler[4];
+        float degerler[5];
         int adet = 0;
         int start = 0;
-        while (adet < 4) {
+        while (adet < 5) {
           int virgul = veriKismi.indexOf(',', start);
           String parca = (virgul == -1) ? veriKismi.substring(start) : veriKismi.substring(start, virgul);
           degerler[adet] = parca.toFloat();
@@ -944,6 +947,9 @@ void izole_oku()
           izoleDirencKOhm = (int)degerler[1];
           izoleOK         = (degerler[2] != 0);
           izoleAlarm      = (degerler[3] != 0);
+        }
+        if (adet >= 5) {
+          izolePozitif    = (degerler[4] != 0);
         }
       }
 
@@ -1338,6 +1344,18 @@ void nextion_deger_duzenle()
   // baglanmisti, izolasyonla alakasizdi):
   izolasyon_pco = izoleAlarm ? 63488 : 2016;
 
+  // IzoleDurum: kacak yoksa "IZOLE" siyah, varsa hangi hatta oldugu kirmizi
+  if (izoleOK) {
+    izoleDurum = "IZOLE";
+    izoleDurum_pco = 0;      // siyah / normal
+  } else if (izolePozitif) {
+    izoleDurum = "POZITIF KACAK";
+    izoleDurum_pco = 63488;  // kirmizi
+  } else {
+    izoleDurum = "NEGATIF KACAK";
+    izoleDurum_pco = 63488;  // kirmizi
+  }
+
   if (EDiferansiyel == 1) { edf_durum = "ON";  edf_pco = 1055; }
   else                    { edf_durum = "OFF"; edf_pco = 65535; }
 }
@@ -1360,6 +1378,7 @@ void nextion_yaz()
   // gercek ondalikli deger (orn. "0.27") direkt string olarak basiliyor,
   // Nextion'un tam-sayi-only .val kisitina takilmiyor.
   nextion.writeStr("BatVolt.txt", String(izoleVoltaj, 1)); nextion.writeNum("BatVolt.pco", BatVolt_pco);
+  nextion.writeStr("izoleDurum.txt", izoleDurum);   nextion.writeNum("izoleDurum.pco", izoleDurum_pco);
   nextion.writeStr("maxCell.txt", String(maxCellV, 3));
   nextion.writeStr("minCell.txt", String(minCellV, 3));
   nextion.writeStr("SarjAkim.txt", String(bmsBleAkim, 3)); // JK-BMS BLE koprusunden gelen gercek sarj akimi

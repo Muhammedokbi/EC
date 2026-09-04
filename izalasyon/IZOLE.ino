@@ -6,7 +6,7 @@
 // PA9  (TX1) -> Teensy RX4 (Serial4 RX)
 // PA10 (RX1) -> Teensy TX4 (Serial4 TX)
 // Paket formati (bkz. AnaBeyinTEENSY.ino izole_oku()):
-//   "#voltaj,direncKOhm,izoleBit,alarmBit*\n"
+//   "#voltaj,direncKOhm,izoleBit,alarmBit,pozitifBit*\n"
 #define ANABEYIN_BAUD 115200
 
 #define SCREEN_WIDTH 128
@@ -21,21 +21,32 @@ const int ROLE_PIN     = PB4;
 
 const float VOLTAGE_DIVIDER_RATIO = 29.294653015f;
 
-const float A_SLOPE     = -0.018721f;
-const float A_INTERCEPT =  1855.5412f;
-const float K_SLOPE     =  8730995.3771f;
-const float K_INTERCEPT = -2866768.9205f;
-const float R0_OFFSET   =  532707.2004f;
+// POZİTİF hat kalibrasyonu (ADC > baseline)
+const float P_A_SLOPE     = -0.018688f;
+const float P_A_INTERCEPT =  1870.5389f;
+const float P_K_SLOPE     =  8730970.8711f;
+const float P_K_INTERCEPT = -2864986.1542f;
+const float P_R0_OFFSET   =  532707.3389f;
+
+// NEGATİF hat kalibrasyonu (ADC < baseline) — tablo verisiyle optimize edildi
+const float N_A_SLOPE     = -0.020138f;
+const float N_A_INTERCEPT =  1861.9721f;
+const float N_K_SLOPE     =  8778139.6316f;
+const float N_K_INTERCEPT =  3274822.4569f;
+const float N_R0_OFFSET   =  536948.4761f;
 
 const float R_ALARM_THRESHOLD = 10000.0f;
 
 const uint32_t IZOLE_ADC_MIN = 1800;
 const uint32_t IZOLE_ADC_MAX = 1900;
+const float    BASELINE_ADC  = 1848.0f;
 
 float filteredVoltage = 0.0f;
 float filteredR       = 0.0f;
 const float ALPHA_V   = 0.20f;
 const float ALPHA_R   = 0.15f;
+
+bool lastPozitif = false;  // polarite değişimini takip et
 
 uint32_t readADCAverage(int pin) {
   uint32_t sum = 0;
@@ -46,21 +57,28 @@ uint32_t readADCAverage(int pin) {
   return sum / 32;
 }
 
-float calculateIsolationResistance(uint32_t adc_pa1, float V_bat) {
-  if (V_bat < 10.0f) return 1100000.0f;
-
-  float A = A_SLOPE * V_bat + A_INTERCEPT;
-  float K = K_SLOPE * V_bat + K_INTERCEPT;
-
-  float denom = (float)adc_pa1 - A;
+// Pozitif hat direnci
+float calcResistancePositive(uint32_t adc, float V) {
+  float A = P_A_SLOPE * V + P_A_INTERCEPT;
+  float K = P_K_SLOPE * V + P_K_INTERCEPT;
+  float denom = (float)adc - A;
   if (denom <= 1.0f) return 1100000.0f;
+  float R = K / denom - P_R0_OFFSET;
+  if (R > 1100000.0f) return 1100000.0f;
+  if (R < 0.0f)       return 100.0f;   // Kalibrasyon altı → çok düşük R → alarm
+  return R;
+}
 
-  float R_ohm = K / denom - R0_OFFSET;
-
-  if (R_ohm < 0.0f)       return 1100000.0f;
-  if (R_ohm > 1100000.0f) return 1100000.0f;
-
-  return R_ohm;
+// Negatif hat direnci
+float calcResistanceNegative(uint32_t adc, float V) {
+  float A = N_A_SLOPE * V + N_A_INTERCEPT;
+  float K = N_K_SLOPE * V + N_K_INTERCEPT;
+  float denom = A - (float)adc;
+  if (denom <= 1.0f) return 1100000.0f;
+  float R = K / denom - N_R0_OFFSET;
+  if (R > 1100000.0f) return 1100000.0f;
+  if (R < 0.0f)       return 100.0f;   // Kalibrasyon altı → çok düşük R → alarm
+  return R;
 }
 
 void setup() {
@@ -108,10 +126,20 @@ void loop() {
     filteredVoltage = realVoltage * ALPHA_V + filteredVoltage * (1.0f - ALPHA_V);
   }
 
-  bool izole = (rawADC_PA1 >= IZOLE_ADC_MIN && rawADC_PA1 <= IZOLE_ADC_MAX);
+  // PA1 orta nokta: 1848 üstü = + hat, altı = - hat
+  bool izole   = (rawADC_PA1 >= IZOLE_ADC_MIN && rawADC_PA1 <= IZOLE_ADC_MAX);
+  bool pozitif = ((float)rawADC_PA1 > BASELINE_ADC);
+
+  // Polarite değişince filteredR sıfırla (hızlı tepki)
+  if (!izole && pozitif != lastPozitif) {
+    filteredR = 0.0f;
+  }
+  lastPozitif = pozitif;
 
   if (!izole) {
-    float R_raw = calculateIsolationResistance(rawADC_PA1, filteredVoltage);
+    float R_raw = pozitif
+                  ? calcResistancePositive(rawADC_PA1, filteredVoltage)
+                  : calcResistanceNegative(rawADC_PA1, filteredVoltage);
     if (filteredR < 1.0f) {
       filteredR = R_raw;
     } else {
@@ -124,7 +152,8 @@ void loop() {
   // ---- Ana beyine UART1 uzerinden gonder, ayni paketi Serial Monitor'e de yaz ----
   float direncKOhm = izole ? 1100.0f : (filteredR / 1000.0f);
   String paket = "#" + String(filteredVoltage, 1) + "," + String(direncKOhm, 1) + "," +
-                 String(izole ? 1 : 0) + "," + String(alarm ? 1 : 0) + "*\n";
+                 String(izole ? 1 : 0) + "," + String(alarm ? 1 : 0) + "," +
+                 String(pozitif ? 1 : 0) + "*\n";
 
   Serial1.print(paket);
   Serial.print("Gonderildi: ");
@@ -148,6 +177,7 @@ void loop() {
     display.print("TX");
   }
 
+  // Satır 1: Direnç (büyük)
   display.setTextSize(2);
   display.setCursor(0, 0);
   if (izole) {
@@ -162,24 +192,29 @@ void loop() {
     display.print("Ohm");
   }
 
+  // Satır 2: Gerilim (büyük)
   display.setTextSize(2);
   display.setCursor(0, 20);
   display.print("V:");
   display.print(filteredVoltage, 1);
   display.print("V");
 
+  // Satır 3: Durum + Hat bilgisi
   display.setTextSize(1);
   display.setCursor(0, 42);
   if (izole) {
     display.print("Durum: IZOLE OK");
   } else if (alarm) {
     if ((millis() / 400) % 2 == 0) {
-      display.print("!! ALARM: KACAK !!");
+      display.print("!ALARM! ");
+      display.print(pozitif ? "+ HAT" : "- HAT");
     }
   } else {
-    display.print("Durum: Normal");
+    display.print("Kacak: ");
+    display.print(pozitif ? "+ HAT" : "- HAT");
   }
 
+  // Satır 4: Ham ADC
   display.setTextSize(1);
   display.setCursor(0, 54);
   display.print("P0:");
