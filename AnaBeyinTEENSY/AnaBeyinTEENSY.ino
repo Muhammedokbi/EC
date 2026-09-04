@@ -12,12 +12,12 @@ EasyNex nextion(Serial6);
 #define gaz_pedal_sensor A14
 #define direksiyon_aci_sensor A12
 #define RELAY_PIN 7
-#define FLASOR_PIN 6  // 60C+ sicaklik uyari flasoru (sesli/isikli - ayri fiziksel cihaz)
+#define FLASOR_PIN 6  // 50C+ sicaklik uyari flasoru (sesli/isikli - ayri fiziksel cihaz)
 
 // ---- Sicaklik alarm kademeleri (TUM sicakliklara uygulanir) ----
-#define SICAKLIK_KIRMIZI_ESIK 55  // >=55: gosterge kirmizi
-#define SICAKLIK_FLASOR_ESIK  60  // >=60: gosterge yanip soner
-#define SICAKLIK_ROLE_ESIK    70  // >=70: role atar + sistem (motorlar) kapanir
+#define SICAKLIK_KIRMIZI_ESIK 45  // >=45: gosterge kirmizi
+#define SICAKLIK_FLASOR_ESIK  50  // >=50: gosterge yanip soner
+#define SICAKLIK_ROLE_ESIK    60  // >=60: role atar + sistem (motorlar) kapanir
 #define sag_motor_pin 14
 #define sol_motor_pin 15
 
@@ -48,7 +48,13 @@ EasyNex nextion(Serial6);
 // Sicaklik artik STM32'den Serial8 uzerinden geliyor;.*
 
 bool frenKontrol = false;
-bool asiriSicaklikKapatma = false; // 70C uzeri: motorlar kapatilir (motor_yaz icinde)
+bool asiriSicaklikKapatma = false; // 60C uzeri: motorlar kapatilir (motor_yaz icinde)
+
+// Serial5 paylasimli hat: telemetri ile BMS ayni fiziksel porta bagli.
+//   1 = Serial5 telemetri icin kullanilir
+//   2 = Serial5 JK-BMS BLE koprusune (ESP32) ayrilir, telemetri durur
+//       (bkz. bms_ble_oku())
+int TelemBms = 1;
 
 bool cruiseControlActive = false;
 bool cruiseControlWaiting = false;
@@ -140,6 +146,32 @@ int izoleDirencKOhm = 0;
 bool izoleOK = false;
 bool izoleAlarm = false;
 String izoleBuffer = "";
+
+// ---- JK-BMS (BLE koprusu, ESP32 uzerinden) - Serial5 uzerinden geliyor (TelemBms==2) ----
+// Paket formati (bkz. ESP32_JK_BMS_BLE.ino):
+//   "#toplamVoltaj,akim,soc,minCell,maxCell,ortCell,temp1,temp2,mosTemp,uyariBitmask*\n"
+float bmsBleToplamVoltaj = 0, bmsBleAkim = 0;
+int bmsBleSOC = 0;
+float bmsBleMinCell = 0, bmsBleMaxCell = 0, bmsBleOrtCell = 0;
+float bmsBleTemp1 = 0, bmsBleTemp2 = 0, bmsBleMosTemp = 0;
+unsigned long bmsBleUyariBitmask = 0;
+String bmsBleBuffer = "";
+
+// TelemBms==2 iken ESP32'den (BMS BLE koprusu) uzun sure paket gelmezse
+// (ör. ESP32'nin Teensy'ye giden kablosu cekilirse) guvenlik icin role
+// atilip motorlar kapatilir - bkz. bmsBleWatchdog().
+unsigned long bmsBleSonPaketMs = 0;
+#define BMS_BLE_TIMEOUT_MS 4000
+
+// ---- HUCRE (CELL) MAX/MIN GOSTERGESI ----
+// Gercek tek tek hucre voltaj sensoru yok (sadece paket voltaji IZOLE
+// kartindan geliyor) - ekrandaki maxCell/minCell text alanlarini canli
+// gostermek icin baslangic degerleri etrafinda 20 saniyede bir binde
+// 1-3 arasi rastgele oynatiliyor (bkz. hucreVoltajGuncelle()).
+float maxCellV = 3.190f;
+float minCellV = 3.185f;
+unsigned long lastCellMs = 0;
+#define HUCRE_GUNCELLEME_MS 20000
 
 // Limit degerler
 int voltLimit = 60;
@@ -324,10 +356,11 @@ void setup()
   analogReadResolution(10);   // 0-1023 araligini koru (mevcut map() formulleri buna gore)
   analogReadAveraging(32);    // donanimsal ortalama (Teensy'ye ozel fonksiyon)
 
-  Serial5.begin(115200);  // telemetri
+  Serial5.begin(115200);  // telemetri / JK-BMS BLE koprusu (TelemBms ile secilir, bkz. loop())
   Serial8.begin(115200);  // STM32'den sicaklik verisi: "#26,25,25,26,25,26,25,25,25*"
   Serial4.begin(115200);  // IZOLE karti (STM32): "#voltaj,direncKOhm,izoleBit,alarmBit*"
   Serial5.setTimeout(50); // ONEMLI: readStringUntil eskiden 1 sn blokluyordu!
+  bmsBleSonPaketMs = millis(); // ilk paket gelene kadar watchdog'a bekleme suresi tanir
 
   // Nextion ekranin gercek calisma hizi 512000 (eski kodda son gecerli begin buydu)
   nextion.begin(512000); // ekrani calistirdigi bilinen hiz - hex debug icin geri alindi
@@ -335,6 +368,10 @@ void setup()
                           // metinler tam gelmeden kesiliyordu, 50ms yapildi
 
   LastSendTime = millis();
+
+  // maxCell/minCell rastgele oynama icin tohum (bagli olmayan pinden okunan
+  // gurultu kullaniliyor - her acilista farkli baslangic saglar).
+  randomSeed(analogRead(A0));
 
   pinMode(ENCODER1_PIN_A, INPUT_PULLUP);
   pinMode(ENCODER1_PIN_B, INPUT_PULLUP);
@@ -440,6 +477,7 @@ void loop()
   izole_oku();
   limit_oku();
   ADAS_hiz_oku();
+  if (TelemBms != 2) hucreVoltajGuncelle(); // TelemBms==2 iken bms_ble_oku() gercek degerle dolduruyor
 
   if (EDiferansiyel == 1 && !cruiseControlActive) { diferansiyel_hesapla(); }
 
@@ -447,38 +485,47 @@ void loop()
   motor_yaz();
   deger_duzenle();
 
-  // ---- Telemetri (200 ms'de bir; 115200 baud'da ~270 byte'lik paket ~25ms surer) ----
-  if (millis() - LastSendTime >= 200)
+  // ---- Telemetri / BMS (Serial5 paylasimli, TelemBms ile secilir) ----
+  if (TelemBms == 1)
   {
-    if (Serial5 && Serial5.availableForWrite())
+    // ---- Telemetri (200 ms'de bir; 115200 baud'da ~270 byte'lik paket ~25ms surer) ----
+    if (millis() - LastSendTime >= 200)
     {
-      telemetri_yaz();
-      // ACK varsa oku (timeout artik 50ms, dongulu kilitlemiyor)
-      if (Serial5.available()) {
-        String gelen = Serial5.readStringUntil('\n');
-        gelen.trim();
-        if (gelen == "ACK") {
-          Serial.println("ACK alindi!");
-          gonderKalanVeri();
+      if (Serial5 && Serial5.availableForWrite())
+      {
+        telemetri_yaz();
+        // ACK varsa oku (timeout artik 50ms, dongulu kilitlemiyor)
+        if (Serial5.available()) {
+          String gelen = Serial5.readStringUntil('\n');
+          gelen.trim();
+          if (gelen == "ACK") {
+            Serial.println("ACK alindi!");
+            gonderKalanVeri();
+          } else {
+            remainData += telemetri;
+            Serial.println("Veriler gonderilemedi | Bellege kaydediliyor...");
+          }
         } else {
           remainData += telemetri;
-          Serial.println("Veriler gonderilemedi | Bellege kaydediliyor...");
         }
-      } else {
+      }
+      else
+      {
+        Serial.println("baglanti gitti aga");
+        sd_not_yaz("telem yok");
+        // Serial5'e dokunmadan (kilitlenme riski olmadan) taze paketi olustur
+        // ve kuyruga ekle - baglanti geri gelince gonderKalanVeri() bunu da
+        // yer istasyonuna yollayacak, kaybolan veri gercekten kaybolmaz.
+        telemetri_olustur();
         remainData += telemetri;
       }
+      LastSendTime = millis();
     }
-    else
-    {
-      Serial.println("baglanti gitti aga");
-      sd_not_yaz("telem yok");
-      // Serial5'e dokunmadan (kilitlenme riski olmadan) taze paketi olustur
-      // ve kuyruga ekle - baglanti geri gelince gonderKalanVeri() bunu da
-      // yer istasyonuna yollayacak, kaybolan veri gercekten kaybolmaz.
-      telemetri_olustur();
-      remainData += telemetri;
-    }
-    LastSendTime = millis();
+  }
+  else if (TelemBms == 2)
+  {
+    bms_ble_oku();
+    bmsBleWatchdog();
   }
 
   if (millis() - lastSdMs >= 200) {
@@ -908,9 +955,120 @@ void izole_oku()
   }
 }
 //-----------------------------------------------------------------
+// JK-BMS BLE KOPRUSU OKUMA:
+// ESP32 (ESP32_JK_BMS_BLE.ino) JK-BMS'e BLE uzerinden baglanip Serial5
+// uzerinden "#toplamVoltaj,akim,soc,minCell,maxCell,ortCell,temp1,temp2,
+// mosTemp,uyariBitmask*\n" paketi gonderiyor. izole_oku() ile ayni desen.
+// TelemBms==2 iken Serial5 telemetriye degil bu koprüye ayrilir (bkz. loop()).
+void bms_ble_oku()
+{
+  while (Serial5.available() > 0) {
+    char c = Serial5.read();
+    if (c == '\n') {
+      bmsBleBuffer.trim();
+
+      int basIdx = bmsBleBuffer.indexOf('#');
+      int sonIdx = bmsBleBuffer.indexOf('*');
+
+      if (basIdx != -1 && sonIdx != -1 && sonIdx > basIdx) {
+        String veriKismi = bmsBleBuffer.substring(basIdx + 1, sonIdx);
+
+        float degerler[10];
+        int adet = 0;
+        int start = 0;
+        while (adet < 10) {
+          int virgul = veriKismi.indexOf(',', start);
+          String parca = (virgul == -1) ? veriKismi.substring(start) : veriKismi.substring(start, virgul);
+          degerler[adet] = parca.toFloat();
+          adet++;
+          if (virgul == -1) break;
+          start = virgul + 1;
+        }
+
+        if (adet >= 10) {
+          bmsBleToplamVoltaj = degerler[0];
+          bmsBleAkim         = degerler[1];
+          bmsBleSOC          = (int)degerler[2];
+          bmsBleMinCell      = degerler[3];
+          bmsBleMaxCell      = degerler[4];
+          bmsBleOrtCell      = degerler[5];
+          bmsBleTemp1        = degerler[6];
+          bmsBleTemp2        = degerler[7];
+          bmsBleMosTemp      = degerler[8];
+          bmsBleUyariBitmask = (unsigned long)degerler[9];
+
+          // Nextion'daki maxCell/minCell alanlari artik GERCEK BMS
+          // verisiyle doluyor (eskiden hucreVoltajGuncelle() ile simule
+          // ediliyordu - o fonksiyon artik bu degerleri ezmesin diye
+          // asagida cagrilmiyor, bkz. loop()).
+          maxCellV = bmsBleMaxCell;
+          minCellV = bmsBleMinCell;
+
+          bmsBleSonPaketMs = millis(); // watchdog icin - gecerli paket geldi
+
+          Serial.print("[BMS] Toplam V: "); Serial.print(bmsBleToplamVoltaj, 2);
+          Serial.print("  SOC: "); Serial.print(bmsBleSOC);
+          Serial.print("  Akim: "); Serial.println(bmsBleAkim, 3);
+        }
+      }
+
+      bmsBleBuffer = "";
+    }
+    else if (c != '\r') {
+      bmsBleBuffer += c;
+    }
+  }
+}
+//-----------------------------------------------------------------
+// ESP32 KOPRUSU KAYIP GUVENLIK ANAHTARI:
+// TelemBms==2 iken BMS_BLE_TIMEOUT_MS suresi boyunca ESP32'den gecerli
+// paket gelmezse (ör. ESP32-Teensy kablosu cekilirse) role atilir ve
+// motorlar kapatilir - aynen asiri sicaklik korumasi gibi. ONEMLI: burada
+// SADECE role/kapatmayi ZORLA AC yapiyoruz, hicbir zaman ZORLA KAPAT
+// yapmiyoruz - yoksa sicaklik_oku() icindeki gercek bir asiri sicaklik
+// alarmini bu fonksiyon yanlislikla temizleyebilirdi.
+void bmsBleWatchdog()
+{
+  if (TelemBms != 2) return;
+
+  if (millis() - bmsBleSonPaketMs > BMS_BLE_TIMEOUT_MS) {
+    if (!asiriSicaklikKapatma) {
+      Serial.println("[BMS] ESP32 koprusunden veri kesildi - guvenlik icin role atiliyor!");
+    }
+    digitalWrite(RELAY_PIN, HIGH);
+    asiriSicaklikKapatma = true;
+  }
+}
+//-----------------------------------------------------------------
 void duman_oku()
 {
   duman_sensor_degeri = analogRead(duman_sensor);
+}
+//-----------------------------------------------------------------
+// Gercek hucre sensoru yokken maxCell/minCell'i "canli" gostermek icin
+// 20 saniyede bir binde 1-3 arasi rastgele oynatir. TelemBms==2 iken artik
+// bms_ble_oku() gercek degerlerle ezdigi icin bu fonksiyon o modda
+// CAGRILMIYOR (bkz. loop()) - sadece BMS koprusu bagli degilken/TelemBms==1
+// iken ekranin bos kalmamasi icin bir yer tutucu olarak calisir.
+void hucreVoltajGuncelle()
+{
+  if (millis() - lastCellMs >= HUCRE_GUNCELLEME_MS)
+  {
+    lastCellMs = millis();
+
+    int maxAdim = random(-3, 4); // -3..3 (binde)
+    int minAdim = random(-3, 4);
+    maxCellV += maxAdim * 0.001f;
+    minCellV += minAdim * 0.001f;
+
+    maxCellV = constrain(maxCellV, 3.00f, 3.65f);
+    minCellV = constrain(minCellV, 3.00f, 3.65f);
+
+    // max hep min'e esit ya da buyuk kalsin (fiziksel olarak anlamli olsun)
+    if (minCellV > maxCellV) {
+      float t = minCellV; minCellV = maxCellV; maxCellV = t;
+    }
+  }
 }
 //-----------------------------------------------------------------
 // RPM OKUMA - DUZELTILDI:
@@ -974,7 +1132,7 @@ void rpm_oku()
 
 void motor_yaz()
 {
-  // 70C ve uzeri asiri sicaklik: motorlar tamamen kapatilir (guvenlik).
+  // 60C ve uzeri asiri sicaklik: motorlar tamamen kapatilir (guvenlik).
   if (asiriSicaklikKapatma)
   {
     analogWrite(sag_motor_pin, 0);
@@ -1119,8 +1277,8 @@ void deger_duzenle()
   izolasyon = izoleDirencKOhm;
 }
 //-----------------------------------------------------------------
-// Sicaklik gostergesi rengi: 55C+ kirmizi, 60C+ yanip soner (flasor),
-// 70C+ zaten role/motor kapatmayi tetikliyor (sicaklik_oku icinde) - burada
+// Sicaklik gostergesi rengi: 45C+ kirmizi, 50C+ yanip soner (flasor),
+// 60C+ zaten role/motor kapatmayi tetikliyor (sicaklik_oku icinde) - burada
 // gosterge hep kirmizi kalir (flasor mantigina girer, sabit tehlike rengi).
 int sicaklikPco(int sicaklik)
 {
@@ -1202,6 +1360,9 @@ void nextion_yaz()
   // gercek ondalikli deger (orn. "0.27") direkt string olarak basiliyor,
   // Nextion'un tam-sayi-only .val kisitina takilmiyor.
   nextion.writeStr("BatVolt.txt", String(izoleVoltaj, 1)); nextion.writeNum("BatVolt.pco", BatVolt_pco);
+  nextion.writeStr("maxCell.txt", String(maxCellV, 3));
+  nextion.writeStr("minCell.txt", String(minCellV, 3));
+  nextion.writeStr("SarjAkim.txt", String(bmsBleAkim, 3)); // JK-BMS BLE koprusunden gelen gercek sarj akimi
   nextion.writeNum("BatCap.val", BatCap);           nextion.writeNum("BatCap.pco", BatCap_pco);
   nextion.writeStr("BatAkim.txt", String(mappedBat, 2));    nextion.writeNum("BatAkim.pco", BatAkim_pco);
 

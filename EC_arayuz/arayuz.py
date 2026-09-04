@@ -652,8 +652,16 @@ class Arayuz(tk.Tk):
         self.okuyucu.durdur.set()
         self.log_istenilen.close()
         self.log_tam.close()
-        self._excel_disa_aktar()
-        self._rota_disa_aktar()
+        # Excel disa aktarimi sirasinda (2. Ctrl+C gibi) bir hata/kesme olsa
+        # bile rota fotografi/videosu yine de olusturulsun diye ayri try'lar.
+        try:
+            self._excel_disa_aktar()
+        except BaseException as e:
+            print(f"Excel disa aktarma sirasinda hata/kesme: {e}")
+        try:
+            self._rota_disa_aktar()
+        except BaseException as e:
+            print(f"Rota disa aktarma sirasinda hata/kesme: {e}")
         self.destroy()
 
 
